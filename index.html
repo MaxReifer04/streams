@@ -10,9 +10,9 @@
   li{margin:8px 0;list-style:none}
   .tag{color:#8b949e;font-size:13px}
   .box{border:1px solid #30363d;border-radius:8px;padding:12px;margin:8px 0}
-  pre{font:11px ui-monospace,monospace;color:#8b949e;white-space:pre-wrap;margin:0;max-height:160px;overflow:auto}
+  pre{font:11px ui-monospace,monospace;color:#8b949e;white-space:pre-wrap;margin:0;max-height:200px;overflow:auto}
   button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;cursor:pointer}
-  input[type=text]{width:60%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px}
+  input[type=text]{width:55%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px}
   video{width:100%;background:#000;border-radius:8px}
   label.tag{display:inline-flex;gap:6px;align-items:center}
 </style>
@@ -21,11 +21,13 @@
 <h1 style="font-size:20px">Streams</h1>
 
 <div class="box">
-  <input type="text" id="key" placeholder="paste a source key, e.g. nfl-401873098">
+  <input type="text" id="key" placeholder="source key, e.g. nfl-401873098">
   <button id="go">Play key</button>
   <button id="test">Test</button>
+  <button id="unwrapTest">Test unwrap</button>
   <div style="margin-top:8px">
-    <label class="tag"><input type="checkbox" id="prox"> route through CORS proxy (leave off)</label>
+    <label class="tag"><input type="checkbox" id="raw"> default loader (no unwrap)</label>
+    <label class="tag"><input type="checkbox" id="prox"> CORS proxy</label>
   </div>
 </div>
 
@@ -53,6 +55,9 @@ const prox = () => $("prox").checked;
 const url = u => prox() ? CORS_PROXY + encodeURIComponent(u) : u;
 
 $("prox").onchange = () => loadList();
+
+say("hls=" + (window.Hls ? Hls.version : "MISSING"));
+say("base loader=" + (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader ? "ok" : "MISSING"));
 
 /* ---------- unwrap ---------- */
 async function inflate(bytes) {
@@ -107,7 +112,7 @@ async function unwrapPng(buf) {
         const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
         out[dst + i] = (out[dst + i] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255;
       } break;
-      default: throw new Error("bad filter");
+      default: throw new Error("bad filter " + ft);
     }
   }
 
@@ -127,38 +132,43 @@ async function unwrapPng(buf) {
   throw new Error("unknown payload");
 }
 
-/* ---------- hls.js loader ---------- */
-class PngLoader extends Hls.DefaultConfig.loader {
+/* ---------- loader ---------- */
+const BaseLoader = (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader) || null;
+
+class PngLoader extends BaseLoader {
   load(ctx, cfg, cb) {
     const isText = ctx.type !== "fragment";
+    say("> " + ctx.type + " " + String(ctx.url).slice(-40));
     const xhr = new XMLHttpRequest();
+    this.xhr = xhr;
     xhr.open("GET", prox() ? CORS_PROXY + encodeURIComponent(ctx.url) : ctx.url);
     xhr.responseType = isText ? "text" : "arraybuffer";
     xhr.onload = async () => {
       if (xhr.status < 200 || xhr.status >= 300) {
-        say("http " + xhr.status + " on " + ctx.type);
+        say("  http " + xhr.status);
         cb.onError({ code: xhr.status, text: "http " + xhr.status }, ctx);
         return;
       }
       if (isText) {
+        say("  text " + xhr.responseText.length);
         cb.onSuccess({ url: ctx.url, data: xhr.responseText }, { ttl: 0 }, ctx);
         return;
       }
       try {
         const ts = await unwrapPng(new Uint8Array(xhr.response));
-        say("frag ok " + ts.length + "b");
+        say("  frag ok " + ts.length);
         cb.onSuccess({ url: ctx.url, data: ts }, { ttl: 0 }, ctx);
       } catch (e) {
-        say("unwrap fail: " + e.message);
+        say("  unwrap fail: " + e.message);
         cb.onError({ code: 0, text: e.message }, ctx);
       }
     };
-    xhr.onerror = () => { say("network on " + ctx.type); cb.onError({ code: 0, text: "network" }, ctx); };
+    xhr.onerror = () => { say("  network error"); cb.onError({ code: 0, text: "network" }, ctx); };
     xhr.send();
   }
 }
 
-/* ---------- key resolution ---------- */
+/* ---------- key ---------- */
 function candidates(slug, meta) {
   const out = [];
   const push = v => { if (v && !out.includes(v)) out.push(v); };
@@ -189,22 +199,28 @@ let hls = null;
 
 function play(playlistUrl, label) {
   $("playerBox").style.display = "block";
-  $("status").textContent = "connecting… " + label;
-  logEl.textContent = "";
+  $("status").textContent = "connecting " + label;
   const v = $("v");
   if (hls) { hls.destroy(); hls = null; }
 
-  if (!Hls.isSupported()) {
-    v.src = playlistUrl;
-    $("status").textContent = "native HLS";
+  try {
+    hls = new Hls($("raw").checked
+      ? { liveSyncDurationCount: 3 }
+      : { loader: PngLoader, liveSyncDurationCount: 3 });
+  } catch (e) {
+    say("Hls ctor threw: " + e.message);
+    $("status").textContent = "ctor failed";
     return;
   }
-  hls = new Hls({ loader: PngLoader, liveSyncDurationCount: 3 });
+
+  hls.on(Hls.Events.MANIFEST_LOADED, () => say("manifest loaded"));
+  hls.on(Hls.Events.LEVEL_LOADED, (_, d) => say("level loaded, frags " + (d.details ? d.details.fragments.length : "?")));
   hls.on(Hls.Events.FRAG_LOADED, () => { $("status").textContent = "playing"; });
   hls.on(Hls.Events.ERROR, (_, d) => {
     $("status").textContent = "ERR " + d.details;
     say("ERR " + d.type + " / " + d.details + (d.response ? " / http " + d.response.code : ""));
   });
+
   hls.loadSource(playlistUrl);
   hls.attachMedia(v);
   v.scrollIntoView({ behavior: "smooth" });
@@ -212,7 +228,8 @@ function play(playlistUrl, label) {
 
 async function playSlug(slug, meta) {
   $("playerBox").style.display = "block";
-  $("status").textContent = "resolving key…";
+  $("status").textContent = "resolving key";
+  logEl.textContent = "";
   const key = await probeKey(slug, meta);
   if (!key) { $("status").textContent = "no key for " + slug; return; }
   say("key " + key);
@@ -223,7 +240,6 @@ async function playSlug(slug, meta) {
 async function diag() {
   $("playerBox").style.display = "block";
   logEl.textContent = "";
-  say("proxy: " + (prox() ? "on" : "off"));
   const t = async (label, u) => {
     try {
       const r = await fetch(url(u), { cache: "no-store" });
@@ -239,6 +255,26 @@ async function diag() {
     if (seg) await t("segment", seg);
   }
   $("status").textContent = "diag done";
+}
+
+async function unwrapTest() {
+  $("playerBox").style.display = "block";
+  logEl.textContent = "";
+  try {
+    const r = await fetch(url(CDN + "/main/nflredzone-usa.m3u8"), { cache: "no-store" });
+    const txt = await r.text();
+    const seg = txt.split("\n").map(s => s.trim()).find(s => s && !s.startsWith("#"));
+    if (!seg) throw new Error("no segment in playlist");
+    say("fetched seg url");
+    const b = await (await fetch(seg)).arrayBuffer();
+    say("bytes " + b.byteLength);
+    const ts = await unwrapPng(new Uint8Array(b));
+    say("unwrapped " + ts.length + " sync=" + ts[0].toString(16));
+    $("status").textContent = "unwrap ok";
+  } catch (e) {
+    say("FAIL " + e.message);
+    $("status").textContent = "unwrap fail";
+  }
 }
 
 /* ---------- list ---------- */
@@ -276,6 +312,7 @@ $("go").onclick = () => {
   if (k) play(url(CDN + "/main/" + encodeURIComponent(k) + ".m3u8"), k);
 };
 $("test").onclick = diag;
+$("unwrapTest").onclick = unwrapTest;
 
 loadList();
 </script>
