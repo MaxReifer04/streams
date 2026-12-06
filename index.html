@@ -21,7 +21,7 @@
 <h1 style="font-size:20px">Streams</h1>
 
 <div class="box">
-  <input type="text" id="key" placeholder="source key, e.g. nfl-401873098">
+  <input type="text" id="key" placeholder="source key, e.g. nflredzone-usa">
   <button id="go">Play key</button>
   <button id="test">Test</button>
   <button id="unwrapTest">Test unwrap</button>
@@ -52,7 +52,7 @@ const logEl = $("log");
 const say = t => { logEl.textContent += t + "\n"; logEl.scrollTop = 1e9; };
 
 const prox = () => $("prox").checked;
-const url = u => prox() ? CORS_PROXY + encodeURIComponent(u) : u;
+const url = u => (u.startsWith("blob:") || !prox()) ? u : CORS_PROXY + encodeURIComponent(u);
 
 $("prox").onchange = () => loadList();
 
@@ -153,7 +153,7 @@ class PngLoader extends BaseLoader {
     say("> " + ctx.type + " " + String(ctx.url).slice(-40));
     const xhr = new XMLHttpRequest();
     this.xhr = xhr;
-    xhr.open("GET", prox() ? CORS_PROXY + encodeURIComponent(ctx.url) : ctx.url);
+    xhr.open("GET", url(ctx.url));
     xhr.responseType = isText ? "text" : "arraybuffer";
     xhr.onload = async () => {
       if (xhr.status < 200 || xhr.status >= 300) {
@@ -164,7 +164,7 @@ class PngLoader extends BaseLoader {
       if (isText) {
         const t = xhr.responseText;
         this.stats.loaded = t.length;
-        say("  text " + t.length);
+        say("  text " + t.length + " :: " + t.slice(0, 70).replace(/\s+/g, " "));
         cb.onSuccess({ url: ctx.url, data: t }, this.stats, ctx);
         return;
       }
@@ -211,12 +211,14 @@ async function probeKey(slug, meta) {
 
 /* ---------- play ---------- */
 let hls = null;
+let blobUrl = null;
 
 function play(playlistUrl, label) {
   $("playerBox").style.display = "block";
   $("status").textContent = "connecting " + label;
   const v = $("v");
   if (hls) { hls.destroy(); hls = null; }
+  if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
 
   try {
     hls = new Hls($("raw").checked
@@ -229,6 +231,7 @@ function play(playlistUrl, label) {
   }
 
   hls.on(Hls.Events.MANIFEST_LOADED, () => say("manifest loaded"));
+  hls.on(Hls.Events.MANIFEST_PARSED, (_, d) => say("manifest parsed, levels " + d.levels.length));
   hls.on(Hls.Events.LEVEL_LOADED, (_, d) => say("level loaded, frags " + (d.details ? d.details.fragments.length : "?")));
   hls.on(Hls.Events.FRAG_LOADED, () => { $("status").textContent = "playing"; });
   hls.on(Hls.Events.ERROR, (_, d) => {
@@ -236,7 +239,9 @@ function play(playlistUrl, label) {
     say("ERR " + d.type + " / " + d.details + (d.response ? " / http " + d.response.code : ""));
   });
 
-  hls.loadSource(playlistUrl);
+  const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\n" + playlistUrl + "\n";
+  blobUrl = URL.createObjectURL(new Blob([master], { type: "application/vnd.apple.mpegurl" }));
+  hls.loadSource(blobUrl);
   hls.attachMedia(v);
   v.scrollIntoView({ behavior: "smooth" });
 }
@@ -280,7 +285,6 @@ async function unwrapTest() {
     const txt = await r.text();
     const seg = txt.split("\n").map(s => s.trim()).find(s => s && !s.startsWith("#"));
     if (!seg) throw new Error("no segment in playlist");
-    say("fetched seg url");
     const b = await (await fetch(seg)).arrayBuffer();
     say("bytes " + b.byteLength);
     const ts = await unwrapPng(new Uint8Array(b));
