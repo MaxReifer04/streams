@@ -12,7 +12,7 @@
   .box{border:1px solid #30363d;border-radius:8px;padding:12px;margin:8px 0}
   pre{font:11px ui-monospace,monospace;color:#8b949e;white-space:pre-wrap;margin:0;max-height:200px;overflow:auto}
   button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;cursor:pointer}
-  input[type=text]{width:60%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px}
+  input[type=text]{width:55%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px}
   video{width:100%;background:#000;border-radius:8px}
   label.tag{display:inline-flex;gap:6px;align-items:center}
 </style>
@@ -27,7 +27,7 @@
   <button id="unwrapTest">Test unwrap</button>
   <button id="copy">Copy log</button>
   <div style="margin-top:8px">
-    <label class="tag"><input type="checkbox" id="raw"> default loader</label>
+    <label class="tag"><input type="checkbox" id="raw"> default fragment loader</label>
   </div>
 </div>
 
@@ -125,7 +125,7 @@ async function unwrapPng(buf) {
   throw new Error("unknown payload");
 }
 
-/* ---------- loader ---------- */
+/* ---------- fragment loader ---------- */
 const BaseLoader = (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader) || class {
   constructor(cfg) { this.config = cfg; }
   load() {}
@@ -141,24 +141,15 @@ class PngLoader extends BaseLoader {
   abort() { try { if (this.xhr) this.xhr.abort(); } catch {} }
   destroy() { this.abort(); }
 
- load(ctx, cfg, cb) {
-    const isText = ctx.type !== "fragment";
-    say("> " + ctx.type + " " + String(ctx.url).slice(-40));
+  load(ctx, cfg, cb) {
     const xhr = new XMLHttpRequest();
     this.xhr = xhr;
     xhr.open("GET", ctx.url);
-    xhr.responseType = isText ? "text" : "arraybuffer";
+    xhr.responseType = "arraybuffer";
     xhr.onload = async () => {
       if (xhr.status < 200 || xhr.status >= 300) {
         say("  http " + xhr.status);
         cb.onError({ code: xhr.status, text: "http " + xhr.status }, ctx, xhr);
-        return;
-      }
-      if (isText) {
-        const t = xhr.responseText;
-        this.stats.loaded = t.length;
-        say("  text " + t.length + " :: " + t.slice(0, 60).replace(/\s+/g, " "));
-        cb.onSuccess({ url: ctx.url, data: t }, this.stats, ctx, xhr);
         return;
       }
       try {
@@ -167,7 +158,7 @@ class PngLoader extends BaseLoader {
         say("  frag ok " + ts.length);
         cb.onSuccess({ url: ctx.url, data: ts }, this.stats, ctx, xhr);
       } catch (e) {
-        say("  unwrap fail: " + e.message);
+        say("  FAIL " + e.message);
         cb.onError({ code: 0, text: e.message }, ctx, xhr);
       }
     };
@@ -204,19 +195,17 @@ async function probeKey(slug, meta) {
 
 /* ---------- play ---------- */
 let hls = null;
-let blobUrl = null;
 
 function play(playlistUrl, label) {
   $("playerBox").style.display = "block";
   $("status").textContent = "connecting " + label;
   const v = $("v");
   if (hls) { hls.destroy(); hls = null; }
-  if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
 
   try {
     hls = new Hls($("raw").checked
       ? { liveSyncDurationCount: 3 }
-      : { loader: PngLoader, liveSyncDurationCount: 3 });
+      : { fLoader: PngLoader, liveSyncDurationCount: 3 });
   } catch (e) {
     say("Hls ctor threw: " + e.message);
     $("status").textContent = "ctor failed";
@@ -225,9 +214,7 @@ function play(playlistUrl, label) {
 
   hls.on(Hls.Events.MEDIA_ATTACHED, () => {
     say("media attached, loading source");
-    const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\n" + playlistUrl + "\n";
-    blobUrl = URL.createObjectURL(new Blob([master], { type: "application/vnd.apple.mpegurl" }));
-    hls.loadSource(blobUrl);
+    hls.loadSource(playlistUrl);
   });
   hls.on(Hls.Events.MANIFEST_PARSED, (_, d) => say("manifest parsed, levels " + d.levels.length));
   hls.on(Hls.Events.LEVEL_LOADED, (_, d) => say("level loaded, frags " + (d.details ? d.details.fragments.length : "?")));
