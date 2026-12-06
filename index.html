@@ -12,7 +12,8 @@
   .box{border:1px solid #30363d;border-radius:8px;padding:12px;margin:8px 0}
   pre{font:11px ui-monospace,monospace;color:#8b949e;white-space:pre-wrap;margin:0;max-height:200px;overflow:auto}
   button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;cursor:pointer}
-  input[type=text]{width:55%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px}
+  input[type=text]{width:50%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px}
+  select{background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px;padding:4px}
   video{width:100%;background:#000;border-radius:8px}
   label.tag{display:inline-flex;gap:6px;align-items:center}
 </style>
@@ -26,8 +27,14 @@
   <button id="test">Test</button>
   <button id="unwrapTest">Test unwrap</button>
   <div style="margin-top:8px">
-    <label class="tag"><input type="checkbox" id="raw"> default loader (no unwrap)</label>
-    <label class="tag"><input type="checkbox" id="prox"> CORS proxy</label>
+    <label class="tag"><input type="checkbox" id="raw"> default loader</label>
+    <label class="tag">relay:
+      <select id="relay">
+        <option value="">off</option>
+        <option value="https://api.allorigins.win/raw?url=">allorigins</option>
+        <option value="https://api.codetabs.com/v1/proxy?quest=">codetabs</option>
+      </select>
+    </label>
   </div>
 </div>
 
@@ -43,7 +50,6 @@
 <script>
 const SITE = "https://tim-streams.com";
 const CDN = "https://tims-001.servehttp.com";
-const CORS_PROXY = "https://api.codetabs.com/v1/proxy?quest=";
 
 const LEAGUE = {"1:2":"laliga","1:4":"ligue1","1:5":"seriea","1:6":"mls","1:20":"argentina","1:22":"ligamx","2:2":"flo","7:1":"nba","8:1":"nfl","8:2":"ncaaf","11:1":"nhl"};
 
@@ -51,10 +57,10 @@ const $ = id => document.getElementById(id);
 const logEl = $("log");
 const say = t => { logEl.textContent += t + "\n"; logEl.scrollTop = 1e9; };
 
-const prox = () => $("prox").checked;
-const url = u => (u.startsWith("blob:") || !prox()) ? u : CORS_PROXY + encodeURIComponent(u);
+const prox = () => $("relay").value !== "";
+const url = u => (u.startsWith("blob:") || !prox()) ? u : $("relay").value + encodeURIComponent(u);
 
-$("prox").onchange = () => loadList();
+$("relay").onchange = () => loadList();
 
 say("hls=" + (window.Hls ? Hls.version : "MISSING"));
 say("base loader=" + (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader ? "ok" : "MISSING"));
@@ -260,6 +266,7 @@ async function playSlug(slug, meta) {
 async function diag() {
   $("playerBox").style.display = "block";
   logEl.textContent = "";
+  say("relay: " + ($("relay").value || "off"));
   const t = async (label, u) => {
     try {
       const r = await fetch(url(u), { cache: "no-store" });
