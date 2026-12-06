@@ -21,9 +21,24 @@ const log = t => { logEl.textContent += t + "\n"; logEl.scrollTop = 1e9; };
 if (DEBUG) logEl.hidden = false;
 $("debugBtn").onclick = () => { logEl.hidden = !logEl.hidden; };
 
+let expiredAt = 0;
+
+async function onExpired() {
+  if (!current) return;
+  if (performance.now() - expiredAt < 10000) return;  // don't thrash
+  expiredAt = performance.now();
+  setStatus("Refreshing stream link…");
+  const meta = events.find(e => e.slug === current);
+  const key = await probeKey(current, meta, true);
+  if (!key) { setStatus("Link expired — tap the game again"); return; }
+  log("re-key " + key);
+  player.play(`${CDN}/main/${encodeURIComponent(key)}.m3u8`, key);
+}
+
 const player = createPlayer(video, {
   onStatus: setStatus,
   onLog: log,
+  onExpired,
   onLevels(levels) {
     quality.innerHTML = '<option value="-1">Auto</option>' +
       levels.map((l, i) => `<option value="${i}">${l.height ? l.height + "p" : Math.round(l.bitrate / 1000) + "k"}</option>`).join("");
@@ -85,8 +100,8 @@ function candidates(slug, meta) {
   return out;
 }
 
-async function probeKey(slug, meta) {
-  const known = cachedKeys()[slug];
+async function probeKey(slug, meta, force = false) {
+  const known = force ? null : cachedKeys()[slug];
   const list = known ? [known, ...candidates(slug, meta)] : candidates(slug, meta);
   for (const c of list) {
     try {
