@@ -141,7 +141,7 @@ class PngLoader extends BaseLoader {
   abort() { try { if (this.xhr) this.xhr.abort(); } catch {} }
   destroy() { this.abort(); }
 
-  load(ctx, cfg, cb) {
+ load(ctx, cfg, cb) {
     const isText = ctx.type !== "fragment";
     say("> " + ctx.type + " " + String(ctx.url).slice(-40));
     const xhr = new XMLHttpRequest();
@@ -151,27 +151,27 @@ class PngLoader extends BaseLoader {
     xhr.onload = async () => {
       if (xhr.status < 200 || xhr.status >= 300) {
         say("  http " + xhr.status);
-        cb.onError({ code: xhr.status, text: "http " + xhr.status }, ctx);
+        cb.onError({ code: xhr.status, text: "http " + xhr.status }, ctx, xhr);
         return;
       }
       if (isText) {
         const t = xhr.responseText;
         this.stats.loaded = t.length;
         say("  text " + t.length + " :: " + t.slice(0, 60).replace(/\s+/g, " "));
-        cb.onSuccess({ url: ctx.url, data: t }, this.stats, ctx);
+        cb.onSuccess({ url: ctx.url, data: t }, this.stats, ctx, xhr);
         return;
       }
       try {
         const ts = await unwrapPng(new Uint8Array(xhr.response));
         this.stats.loaded = ts.length;
         say("  frag ok " + ts.length);
-        cb.onSuccess({ url: ctx.url, data: ts }, this.stats, ctx);
+        cb.onSuccess({ url: ctx.url, data: ts }, this.stats, ctx, xhr);
       } catch (e) {
         say("  unwrap fail: " + e.message);
-        cb.onError({ code: 0, text: e.message }, ctx);
+        cb.onError({ code: 0, text: e.message }, ctx, xhr);
       }
     };
-    xhr.onerror = () => { say("  network error"); cb.onError({ code: 0, text: "network" }, ctx); };
+    xhr.onerror = () => { say("  network error"); cb.onError({ code: 0, text: "network" }, ctx, xhr); };
     xhr.send();
   }
 }
