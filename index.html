@@ -133,9 +133,21 @@ async function unwrapPng(buf) {
 }
 
 /* ---------- loader ---------- */
-const BaseLoader = (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader) || null;
+const BaseLoader = (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader) || class {
+  constructor(cfg) { this.config = cfg; }
+  load() {}
+  abort() {}
+  destroy() {}
+};
 
 class PngLoader extends BaseLoader {
+  constructor(cfg) {
+    super(cfg);
+    this.stats = { aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0, bwEstimate: 0, retryDelay: 0, ttl: 0 };
+  }
+  abort() { try { if (this.xhr) this.xhr.abort(); } catch {} }
+  destroy() { this.abort(); }
+
   load(ctx, cfg, cb) {
     const isText = ctx.type !== "fragment";
     say("> " + ctx.type + " " + String(ctx.url).slice(-40));
@@ -150,14 +162,17 @@ class PngLoader extends BaseLoader {
         return;
       }
       if (isText) {
-        say("  text " + xhr.responseText.length);
-        cb.onSuccess({ url: ctx.url, data: xhr.responseText }, { ttl: 0 }, ctx);
+        const t = xhr.responseText;
+        this.stats.loaded = t.length;
+        say("  text " + t.length);
+        cb.onSuccess({ url: ctx.url, data: t }, this.stats, ctx);
         return;
       }
       try {
         const ts = await unwrapPng(new Uint8Array(xhr.response));
+        this.stats.loaded = ts.length;
         say("  frag ok " + ts.length);
-        cb.onSuccess({ url: ctx.url, data: ts }, { ttl: 0 }, ctx);
+        cb.onSuccess({ url: ctx.url, data: ts }, this.stats, ctx);
       } catch (e) {
         say("  unwrap fail: " + e.message);
         cb.onError({ code: 0, text: e.message }, ctx);
