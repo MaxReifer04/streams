@@ -25,6 +25,7 @@
   <button id="go">Play key</button>
   <button id="test">Test</button>
   <button id="unwrapTest">Test unwrap</button>
+  <button id="copy">Copy log</button>
   <div style="margin-top:8px">
     <label class="tag"><input type="checkbox" id="raw"> default loader</label>
   </div>
@@ -326,6 +327,9 @@ $("go").onclick = () => {
 };
 $("test").onclick = diag;
 $("unwrapTest").onclick = unwrapTest;
+$("copy").onclick = () => navigator.clipboard.writeText(logEl.textContent).then(
+  () => $("status").textContent = "log copied",
+  () => $("status").textContent = "copy failed");
 
 loadList();
 </script>
