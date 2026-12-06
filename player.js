@@ -132,6 +132,8 @@ export function createPlayer(video, hooks = {}) {
     video.volume = Number(localStorage.getItem("vol") ?? 1);
     video.muted = localStorage.getItem("muted") === "1";
     status("Connecting " + label);
+    video.playbackRate = 1;
+    video.defaultPlaybackRate = 1;
 
     // Consume the tap gesture before anything async so iOS keeps autoplay unlocked.
     video.play().catch(() => {});
@@ -147,7 +149,8 @@ export function createPlayer(video, hooks = {}) {
       fLoader: WorkerLoader,
       lowLatencyMode: true,
       liveSyncDurationCount: 2,
-      maxLiveSyncPlaybackRate: 1.1,
+      maxLiveSyncPlaybackRate: 1.0,
+      liveMaxLatencyDurationCount: 4,
       maxBufferLength: 20,
       backBufferLength: 30,
       maxBufferSize: 60 * 1000 * 1000,
@@ -159,6 +162,8 @@ export function createPlayer(video, hooks = {}) {
     const kick = () => { if (video.paused) video.play().catch(() => {}); };
 
     hls.on(Hls.Events.MEDIA_ATTACHED, () => hls.loadSource(url));
+    const onRate = () => { if (video.playbackRate !== 1) video.playbackRate = 1; }; 
+    video.addEventListener("ratechange", onRate);
 
     // Correct the bogus startup latency instead of letting the rate cap chase it.
     hls.on(Hls.Events.LEVEL_UPDATED, () => {
