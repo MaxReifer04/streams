@@ -10,7 +10,7 @@
   li{margin:8px 0;list-style:none}
   .tag{color:#8b949e;font-size:13px}
   .box{border:1px solid #30363d;border-radius:8px;padding:12px;margin:8px 0}
-  pre{font:11px ui-monospace,monospace;color:#8b949e;white-space:pre-wrap;margin:0;max-height:200px;overflow:auto}
+  pre{font:11px ui-monospace,monospace;color:#8b949e;white-space:pre-wrap;margin:0;max-height:220px;overflow:auto}
   button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;cursor:pointer}
   input[type=text]{width:55%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px}
   video{width:100%;background:#000;border-radius:8px}
@@ -49,6 +49,7 @@ const $ = id => document.getElementById(id);
 const logEl = $("log");
 const say = t => { logEl.textContent += t + "\n"; logEl.scrollTop = 1e9; };
 
+say("build v12");
 say("hls=" + (window.Hls ? Hls.version : "MISSING"));
 say("base loader=" + (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader ? "ok" : "MISSING"));
 
@@ -136,7 +137,13 @@ const BaseLoader = (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader)
 class PngLoader extends BaseLoader {
   constructor(cfg) {
     super(cfg);
-    this.stats = { aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0, bwEstimate: 0, retryDelay: 0, ttl: 0 };
+    this.stats = {
+      aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0,
+      bwEstimate: 0, retryDelay: 0, ttl: 0,
+      loading: { start: 0, first: 0, end: 0 },
+      parsing: { start: 0, end: 0 },
+      buffering: { start: 0, first: 0, end: 0 },
+    };
   }
   abort() { try { if (this.xhr) this.xhr.abort(); } catch {} }
   destroy() { this.abort(); }
@@ -144,9 +151,17 @@ class PngLoader extends BaseLoader {
   load(ctx, cfg, cb) {
     const xhr = new XMLHttpRequest();
     this.xhr = xhr;
+    this.stats.loading.start = performance.now();
     xhr.open("GET", ctx.url);
     xhr.responseType = "arraybuffer";
+    xhr.onprogress = e => {
+      if (!this.stats.loading.first) this.stats.loading.first = performance.now();
+      this.stats.loaded = e.loaded;
+      if (cb.onProgress) cb.onProgress({}, this.stats, ctx, xhr);
+    };
     xhr.onload = async () => {
+      this.stats.loading.end = performance.now();
+      this.stats.parsing.start = performance.now();
       if (xhr.status < 200 || xhr.status >= 300) {
         say("  http " + xhr.status);
         cb.onError({ code: xhr.status, text: "http " + xhr.status }, ctx, xhr);
@@ -155,6 +170,8 @@ class PngLoader extends BaseLoader {
       try {
         const ts = await unwrapPng(new Uint8Array(xhr.response));
         this.stats.loaded = ts.length;
+        this.stats.total = ts.length;
+        this.stats.parsing.end = performance.now();
         say("  frag ok " + ts.length);
         cb.onSuccess({ url: ctx.url, data: ts }, this.stats, ctx, xhr);
       } catch (e) {
@@ -221,7 +238,9 @@ function play(playlistUrl, label) {
   hls.on(Hls.Events.FRAG_LOADED, () => { $("status").textContent = "playing"; });
   hls.on(Hls.Events.ERROR, (_, d) => {
     $("status").textContent = "ERR " + d.details;
-    say("ERR " + d.type + " / " + d.details + (d.response ? " / http " + d.response.code : ""));
+    say("ERR " + d.type + " / " + d.details +
+      (d.error ? " / " + d.error.message + " @ " + String(d.error.stack || "").split("\n")[1] : "") +
+      (d.response ? " / http " + d.response.code : ""));
   });
 
   hls.attachMedia(v);
