@@ -1,0 +1,251 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Streams</title>
+<style>
+  body{background:#0d1117;color:#e6edf3;font:16px system-ui,sans-serif;margin:0;padding:16px}
+  a{color:#58a6ff;text-decoration:none}
+  li{margin:8px 0;list-style:none}
+  .tag{color:#8b949e;font-size:13px}
+  .box{border:1px solid #30363d;border-radius:8px;padding:12px;margin:8px 0}
+  pre{font:11px ui-monospace,monospace;color:#8b949e;white-space:pre-wrap;margin:0;max-height:140px;overflow:auto}
+  button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;cursor:pointer}
+  video{width:100%;background:#000;border-radius:8px}
+</style>
+</head>
+<body>
+<h1 style="font-size:20px">Streams</h1>
+
+<div class="box">
+  <input id="key" placeholder="or paste a source key, e.g. nfl-401873098"
+         style="width:70%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px">
+  <button id="go">Play key</button>
+</div>
+
+<div id="playerBox" style="display:none" class="box">
+  <video id="v" controls autoplay playsinline></video>
+  <p class="tag" id="status">idle</p>
+  <pre id="log"></pre>
+</div>
+
+<ul id="list"><li class="tag">loading…</li></ul>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+<script>
+const SITE = "https://tim-streams.com";
+const CDN = "https://tims-001.servehttp.com";
+const PROXY = ""; // optional: "https://your-cors-proxy/?" if direct fetches get blocked
+
+const LEAGUE = {"1:2":"laliga","1:4":"ligue1","1:5":"seriea","1:6":"mls","1:20":"argentina","1:22":"ligamx","2:2":"flo","7:1":"nba","8:1":"nfl","8:2":"ncaaf","11:1":"nhl"};
+
+const $ = id => document.getElementById(id);
+const logEl = $("log");
+const say = t => { logEl.textContent += t + "\n"; logEl.scrollTop = 1e9; };
+
+const url = u => PROXY ? PROXY + encodeURIComponent(u) : u;
+
+/* ---------- unwrap ---------- */
+async function inflate(bytes) {
+  const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+  return new Uint8Array(await new Response(s).arrayBuffer());
+}
+
+async function unwrapPng(buf) {
+  const SIG = [0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a];
+  for (let i = 0; i < 8; i++) if (buf[i] !== SIG[i]) throw new Error("bad png");
+  const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let pos = 8, w = 0, h = 0, bd = 8, ct = 2;
+  const parts = [];
+  while (pos + 8 <= buf.length) {
+    const len = v.getUint32(pos);
+    const type = new TextDecoder().decode(buf.subarray(pos + 4, pos + 8));
+    const start = pos + 8;
+    if (start + len > buf.length) break;
+    if (type === "IHDR") { w = v.getUint32(start); h = v.getUint32(start + 4); bd = buf[start + 8]; ct = buf[start + 9]; }
+    else if (type === "IDAT") parts.push(buf.subarray(start, start + len));
+    else if (type === "IEND") break;
+    pos = start + len + 4;
+  }
+  if (!w || !h) throw new Error("no IHDR");
+
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const joined = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) { joined.set(p, o); o += p.length; }
+
+  const raw = await inflate(joined);
+  const ch = ({0:1,2:3,3:1,4:2,6:4})[ct] ?? 3;
+  const bpp = Math.max(1, (ch * bd) >> 3), stride = (w * ch * bd) >> 3;
+  const out = new Uint8Array(h * stride);
+
+  for (let y = 0; y < h; y++) {
+    const base = y * (stride + 1), ft = raw[base], dst = y * stride;
+    const prev = y > 0 ? dst - stride : -1;
+    for (let i = 0; i < stride; i++) out[dst + i] = raw[base + 1 + i];
+    switch (ft) {
+      case 0: break;
+      case 1: for (let i = bpp; i < stride; i++) out[dst + i] = (out[dst + i] + out[dst + i - bpp]) & 255; break;
+      case 2: if (prev >= 0) for (let i = 0; i < stride; i++) out[dst + i] = (out[dst + i] + out[prev + i]) & 255; break;
+      case 3: for (let i = 0; i < stride; i++) {
+        const a = i >= bpp ? out[dst + i - bpp] : 0, b = prev >= 0 ? out[prev + i] : 0;
+        out[dst + i] = (out[dst + i] + ((a + b) >> 1)) & 255;
+      } break;
+      case 4: for (let i = 0; i < stride; i++) {
+        const a = i >= bpp ? out[dst + i - bpp] : 0, b = prev >= 0 ? out[prev + i] : 0;
+        const c = (prev >= 0 && i >= bpp) ? out[prev + i - bpp] : 0;
+        const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        out[dst + i] = (out[dst + i] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255;
+      } break;
+      default: throw new Error("bad filter");
+    }
+  }
+
+  let start = 0;
+  if (out[0] === 0x4b && out[1] === 0x57 && out[2] === 0x50 && out[3] === 0x31) start = 8;
+  if (out[start] !== 0x47) {
+    for (let i = 0; i < Math.min(2048, out.length - 564); i++) {
+      if (out[i] === 0x47 && out[i + 188] === 0x47 && out[i + 376] === 0x47) { start = i; break; }
+    }
+  }
+  if (out[start] === 0x47) {
+    let end = start;
+    while (end + 188 <= out.length && out[end] === 0x47) end += 188;
+    if (end === start) throw new Error("no TS packets");
+    return out.subarray(start, end);
+  }
+  throw new Error("unknown payload");
+}
+
+/* ---------- hls.js loader ---------- */
+class PngLoader extends Hls.DefaultConfig.loader {
+  load(ctx, cfg, cb) {
+    const isManifest = ctx.type === "manifest";
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", ctx.url);
+    xhr.responseType = isManifest ? "text" : "arraybuffer";
+    xhr.onload = async () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        cb.onError({ code: xhr.status, text: "http " + xhr.status }, ctx);
+        return;
+      }
+      if (isManifest) {
+        cb.onSuccess({ url: ctx.url, data: xhr.responseText }, { ttl: 0 }, ctx);
+        return;
+      }
+      try {
+        const ts = await unwrapPng(new Uint8Array(xhr.response));
+        say("frag ok " + ts.length + "b");
+        cb.onSuccess({ url: ctx.url, data: ts }, { ttl: 0 }, ctx);
+      } catch (e) {
+        say("unwrap fail: " + e.message);
+        cb.onError({ code: 0, text: e.message }, ctx);
+      }
+    };
+    xhr.onerror = () => cb.onError({ code: 0, text: "network" }, ctx);
+    xhr.send();
+  }
+}
+
+/* ---------- key resolution ---------- */
+function candidates(slug, meta) {
+  const out = [];
+  const push = v => { if (v && !out.includes(v)) out.push(v); };
+  const id = (slug.match(/(\d{5,})$/) || [])[1];
+  const league = meta ? LEAGUE[meta.genre + ":" + meta.sub] : null;
+  if (slug.startsWith("nfl-redzone")) push("nflredzone-usa");
+  if (slug.startsWith("espndeportes")) push("espndeportes-usa");
+  if (slug.startsWith("bein")) push("beinsports-usa");
+  if (id && league) { push(league + "-" + id); push(league + "-" + id + "-daznfr"); }
+  push(slug); push(slug + "-usa");
+  push(slug.replace(/-/g, "")); push(slug.replace(/-/g, "") + "-usa");
+  return out;
+}
+
+async function probeKey(slug, meta) {
+  for (const c of candidates(slug, meta)) {
+    try {
+      const r = await fetch(url(CDN + "/main/" + encodeURIComponent(c) + ".m3u8"), { cache: "no-store" });
+      if (!r.ok) continue;
+      if ((await r.text()).startsWith("#EXTM3U")) return c;
+    } catch {}
+  }
+  return null;
+}
+
+/* ---------- play ---------- */
+let hls = null;
+
+function play(playlistUrl, label) {
+  $("playerBox").style.display = "block";
+  $("status").textContent = "connecting… " + label;
+  logEl.textContent = "";
+  const v = $("v");
+  if (hls) hls.destroy();
+
+  if (!Hls.isSupported()) {
+    v.src = playlistUrl;
+    $("status").textContent = "native HLS";
+    return;
+  }
+  hls = new Hls({ loader: PngLoader, liveSyncDurationCount: 3 });
+  hls.on(Hls.Events.FRAG_LOADED, () => { $("status").textContent = "playing"; });
+  hls.on(Hls.Events.ERROR, (_, d) => {
+    $("status").textContent = "ERR " + d.details;
+    say("ERR " + d.type + " / " + d.details);
+  });
+  hls.loadSource(playlistUrl);
+  hls.attachMedia(v);
+  v.scrollIntoView({ behavior: "smooth" });
+}
+
+async function playSlug(slug, meta) {
+  $("status").textContent = "resolving key…";
+  $("playerBox").style.display = "block";
+  const key = await probeKey(slug, meta);
+  if (!key) { $("status").textContent = "no key for " + slug; return; }
+  say("key " + key);
+  play(url(CDN + "/main/" + encodeURIComponent(key) + ".m3u8"), key);
+}
+
+/* ---------- list ---------- */
+async function loadList() {
+  const listEl = $("list");
+  try {
+    const r = await fetch(url(SITE + "/api/live-upcoming"), { cache: "no-store" });
+    if (!r.ok) throw new Error("list http " + r.status);
+    const j = await r.json();
+    const items = j.events || j.items || j.data || [];
+    if (!items.length) throw new Error("empty");
+    listEl.innerHTML = "";
+    for (const x of items) {
+      const slug = String(x.url || x.slug || "").split("/").filter(Boolean).pop();
+      if (!slug) continue;
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = "#";
+      a.textContent = x.name || slug;
+      a.onclick = e => { e.preventDefault(); playSlug(slug, { genre: x.genre, sub: x.sub_genre }); };
+      li.appendChild(a);
+      const t = document.createElement("div");
+      t.className = "tag";
+      t.textContent = (x.streams || []).length + " feed(s)";
+      li.appendChild(t);
+      listEl.appendChild(li);
+    }
+  } catch (e) {
+    listEl.innerHTML = '<li class="tag">list failed: ' + e.message + ' — paste a key above</li>';
+  }
+}
+
+$("go").onclick = () => {
+  const k = $("key").value.trim();
+  if (k) play(url(CDN + "/main/" + encodeURIComponent(k) + ".m3u8"), k);
+};
+
+loadList();
+</script>
+</body>
+</html>
