@@ -1,4 +1,4 @@
-const SHELL = "shell-v1";
+const SHELL = "shell-v2";
 const FILES = ["./", "index.html", "styles.css", "app.js", "player.js", "unwrap-worker.js", "manifest.webmanifest"];
 
 self.addEventListener("install", e => {
