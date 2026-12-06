@@ -98,12 +98,15 @@ export function createPlayer(video, hooks = {}) {
       return;
     }
 
-    hls = new Hls({
-      fLoader: WorkerLoader,
-      lowLatencyMode: true,
-      liveSyncDurationCount: 2,
-      maxLiveSyncPlaybackRate: 1.2,
-    });
+ hls = new Hls({
+  fLoader: WorkerLoader,
+  lowLatencyMode: true,
+  liveSyncDurationCount: 3,
+  maxBufferLength: 20,
+  backBufferLength: 30,
+  maxLiveSyncPlaybackRate: 1.3,
+  startFragPrefetch: true,
+});
 
     hls.on(Hls.Events.MEDIA_ATTACHED, () => hls.loadSource(url));
     hls.on(Hls.Events.MANIFEST_PARSED, (_, d) => hooks.onLevels?.(d.levels, hls));
