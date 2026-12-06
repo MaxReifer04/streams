@@ -25,7 +25,7 @@
   <button id="go">Play key</button>
   <button id="test">Test</button>
   <div style="margin-top:8px">
-    <label class="tag"><input type="checkbox" id="prox"> route through CORS proxy</label>
+    <label class="tag"><input type="checkbox" id="prox"> route through CORS proxy (leave off)</label>
   </div>
 </div>
 
@@ -52,11 +52,7 @@ const say = t => { logEl.textContent += t + "\n"; logEl.scrollTop = 1e9; };
 const prox = () => $("prox").checked;
 const url = u => prox() ? CORS_PROXY + encodeURIComponent(u) : u;
 
-if (localStorage.getItem("prox") === "1") $("prox").checked = true;
-$("prox").onchange = () => {
-  localStorage.setItem("prox", $("prox").checked ? "1" : "0");
-  loadList();
-};
+$("prox").onchange = () => loadList();
 
 /* ---------- unwrap ---------- */
 async function inflate(bytes) {
@@ -134,16 +130,17 @@ async function unwrapPng(buf) {
 /* ---------- hls.js loader ---------- */
 class PngLoader extends Hls.DefaultConfig.loader {
   load(ctx, cfg, cb) {
-    const isManifest = ctx.type === "manifest";
+    const isText = ctx.type !== "fragment";
     const xhr = new XMLHttpRequest();
     xhr.open("GET", prox() ? CORS_PROXY + encodeURIComponent(ctx.url) : ctx.url);
-    xhr.responseType = isManifest ? "text" : "arraybuffer";
+    xhr.responseType = isText ? "text" : "arraybuffer";
     xhr.onload = async () => {
       if (xhr.status < 200 || xhr.status >= 300) {
+        say("http " + xhr.status + " on " + ctx.type);
         cb.onError({ code: xhr.status, text: "http " + xhr.status }, ctx);
         return;
       }
-      if (isManifest) {
+      if (isText) {
         cb.onSuccess({ url: ctx.url, data: xhr.responseText }, { ttl: 0 }, ctx);
         return;
       }
@@ -156,7 +153,7 @@ class PngLoader extends Hls.DefaultConfig.loader {
         cb.onError({ code: 0, text: e.message }, ctx);
       }
     };
-    xhr.onerror = () => cb.onError({ code: 0, text: "network" }, ctx);
+    xhr.onerror = () => { say("network on " + ctx.type); cb.onError({ code: 0, text: "network" }, ctx); };
     xhr.send();
   }
 }
@@ -231,7 +228,7 @@ async function diag() {
     try {
       const r = await fetch(url(u), { cache: "no-store" });
       const b = await r.text();
-      say(label + ": " + r.status + " len " + b.length + " :: " + b.slice(0, 45).replace(/\s+/g, " "));
+      say(label + ": " + r.status + " len " + b.length);
       return b;
     } catch (e) { say(label + ": THREW " + e.message); return null; }
   };
@@ -240,7 +237,6 @@ async function diag() {
   if (pl) {
     const seg = pl.split("\n").map(s => s.trim()).find(s => s && !s.startsWith("#"));
     if (seg) await t("segment", seg);
-    else say("segment: none listed");
   }
   $("status").textContent = "diag done";
 }
@@ -271,7 +267,7 @@ async function loadList() {
       listEl.appendChild(li);
     }
   } catch (e) {
-    listEl.innerHTML = '<li class="tag">list failed: ' + e.message + ' — paste a key above, or tick the proxy box</li>';
+    listEl.innerHTML = '<li class="tag">list failed: ' + e.message + '</li>';
   }
 }
 
