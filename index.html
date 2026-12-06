@@ -1,343 +1,46 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0d1117">
 <title>Streams</title>
-<style>
-  body{background:#0d1117;color:#e6edf3;font:16px system-ui,sans-serif;margin:0;padding:16px}
-  a{color:#58a6ff;text-decoration:none}
-  li{margin:8px 0;list-style:none}
-  .tag{color:#8b949e;font-size:13px}
-  .box{border:1px solid #30363d;border-radius:8px;padding:12px;margin:8px 0}
-  pre{font:11px ui-monospace,monospace;color:#8b949e;white-space:pre-wrap;margin:0;max-height:220px;overflow:auto}
-  button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;cursor:pointer}
-  input[type=text]{width:55%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px}
-  video{width:100%;background:#000;border-radius:8px}
-  label.tag{display:inline-flex;gap:6px;align-items:center}
-</style>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="styles.css">
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js"
+        integrity="sha256-z8cMyen8Y9BxkZ4IdnCrx2DI/RvIibiFiAJuTSIZO74="
+        crossorigin="anonymous"></script>
+<script type="module" src="app.js"></script>
 </head>
 <body>
-<h1 style="font-size:20px">Streams</h1>
+<header>
+  <h1>Streams</h1>
+  <span id="build" class="muted"></span>
+</header>
 
-<div class="box">
-  <input type="text" id="key" placeholder="source key, e.g. nflredzone-usa">
-  <button id="go">Play key</button>
-  <button id="test">Test</button>
-  <button id="unwrapTest">Test unwrap</button>
-  <button id="copy">Copy log</button>
-  <div style="margin-top:8px">
-    <label class="tag"><input type="checkbox" id="raw"> default fragment loader</label>
+<section id="stage" hidden>
+  <div class="video-wrap">
+    <video id="v" controls playsinline></video>
+    <button id="goLive" class="badge-live" hidden>Go live</button>
   </div>
-</div>
+  <div class="bar">
+    <p id="status" role="status" aria-live="polite">Idle</p>
+    <button id="pip" title="Picture in picture">PiP</button>
+    <button id="full" title="Fullscreen (f)">Full</button>
+    <label id="qualityWrap" hidden>Quality
+      <select id="quality"></select>
+    </label>
+  </div>
+  <pre id="log" hidden></pre>
+</section>
 
-<div id="playerBox" style="display:none" class="box">
-  <video id="v" controls autoplay playsinline></video>
-  <p class="tag" id="status">idle</p>
-  <pre id="log"></pre>
-</div>
+<section class="controls">
+  <input type="search" id="q" placeholder="Filter events" aria-label="Filter events">
+  <input type="text" id="key" placeholder="or paste a source key" aria-label="Source key">
+  <button id="playKey">Play</button>
+  <button id="debugBtn" class="ghost">Debug</button>
+</section>
 
-<ul id="list"><li class="tag">loading…</li></ul>
-
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
-<script>
-const SITE = "https://tim-streams.com";
-const CDN = "https://tims-001.servehttp.com";
-const LEAGUE = {"1:2":"laliga","1:4":"ligue1","1:5":"seriea","1:6":"mls","1:20":"argentina","1:22":"ligamx","2:2":"flo","7:1":"nba","8:1":"nfl","8:2":"ncaaf","11:1":"nhl"};
-
-const $ = id => document.getElementById(id);
-const logEl = $("log");
-const say = t => { logEl.textContent += t + "\n"; logEl.scrollTop = 1e9; };
-
-say("build v12");
-say("hls=" + (window.Hls ? Hls.version : "MISSING"));
-say("base loader=" + (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader ? "ok" : "MISSING"));
-
-/* ---------- unwrap ---------- */
-async function inflate(bytes) {
-  const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
-  return new Uint8Array(await new Response(s).arrayBuffer());
-}
-
-async function unwrapPng(buf) {
-  const SIG = [0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a];
-  for (let i = 0; i < 8; i++) if (buf[i] !== SIG[i]) throw new Error("bad png");
-  const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-  let pos = 8, w = 0, h = 0, bd = 8, ct = 2;
-  const parts = [];
-  while (pos + 8 <= buf.length) {
-    const len = v.getUint32(pos);
-    const type = new TextDecoder().decode(buf.subarray(pos + 4, pos + 8));
-    const start = pos + 8;
-    if (start + len > buf.length) break;
-    if (type === "IHDR") { w = v.getUint32(start); h = v.getUint32(start + 4); bd = buf[start + 8]; ct = buf[start + 9]; }
-    else if (type === "IDAT") parts.push(buf.subarray(start, start + len));
-    else if (type === "IEND") break;
-    pos = start + len + 4;
-  }
-  if (!w || !h) throw new Error("no IHDR");
-
-  let total = 0;
-  for (const p of parts) total += p.length;
-  const joined = new Uint8Array(total);
-  let o = 0;
-  for (const p of parts) { joined.set(p, o); o += p.length; }
-
-  const raw = await inflate(joined);
-  const ch = ({0:1,2:3,3:1,4:2,6:4})[ct] ?? 3;
-  const bpp = Math.max(1, (ch * bd) >> 3), stride = (w * ch * bd) >> 3;
-  const out = new Uint8Array(h * stride);
-
-  for (let y = 0; y < h; y++) {
-    const base = y * (stride + 1), ft = raw[base], dst = y * stride;
-    const prev = y > 0 ? dst - stride : -1;
-    for (let i = 0; i < stride; i++) out[dst + i] = raw[base + 1 + i];
-    switch (ft) {
-      case 0: break;
-      case 1: for (let i = bpp; i < stride; i++) out[dst + i] = (out[dst + i] + out[dst + i - bpp]) & 255; break;
-      case 2: if (prev >= 0) for (let i = 0; i < stride; i++) out[dst + i] = (out[dst + i] + out[prev + i]) & 255; break;
-      case 3: for (let i = 0; i < stride; i++) {
-        const a = i >= bpp ? out[dst + i - bpp] : 0, b = prev >= 0 ? out[prev + i] : 0;
-        out[dst + i] = (out[dst + i] + ((a + b) >> 1)) & 255;
-      } break;
-      case 4: for (let i = 0; i < stride; i++) {
-        const a = i >= bpp ? out[dst + i - bpp] : 0, b = prev >= 0 ? out[prev + i] : 0;
-        const c = (prev >= 0 && i >= bpp) ? out[prev + i - bpp] : 0;
-        const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
-        out[dst + i] = (out[dst + i] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255;
-      } break;
-      default: throw new Error("bad filter " + ft);
-    }
-  }
-
-  let start = 0;
-  if (out[0] === 0x4b && out[1] === 0x57 && out[2] === 0x50 && out[3] === 0x31) start = 8;
-  if (out[start] !== 0x47) {
-    for (let i = 0; i < Math.min(2048, out.length - 564); i++) {
-      if (out[i] === 0x47 && out[i + 188] === 0x47 && out[i + 376] === 0x47) { start = i; break; }
-    }
-  }
-  if (out[start] === 0x47) {
-    let end = start;
-    while (end + 188 <= out.length && out[end] === 0x47) end += 188;
-    if (end === start) throw new Error("no TS packets");
-    return out.subarray(start, end);
-  }
-  throw new Error("unknown payload");
-}
-
-/* ---------- fragment loader ---------- */
-const BaseLoader = (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader) || class {
-  constructor(cfg) { this.config = cfg; }
-  load() {}
-  abort() {}
-  destroy() {}
-};
-
-class PngLoader extends BaseLoader {
-  constructor(cfg) {
-    super(cfg);
-    this.stats = {
-      aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0,
-      bwEstimate: 0, retryDelay: 0, ttl: 0,
-      loading: { start: 0, first: 0, end: 0 },
-      parsing: { start: 0, end: 0 },
-      buffering: { start: 0, first: 0, end: 0 },
-    };
-  }
-  abort() { try { if (this.xhr) this.xhr.abort(); } catch {} }
-  destroy() { this.abort(); }
-
-  load(ctx, cfg, cb) {
-    const xhr = new XMLHttpRequest();
-    this.xhr = xhr;
-    this.stats.loading.start = performance.now();
-    xhr.open("GET", ctx.url);
-    xhr.responseType = "arraybuffer";
-    xhr.onprogress = e => {
-      if (!this.stats.loading.first) this.stats.loading.first = performance.now();
-      this.stats.loaded = e.loaded;
-      if (cb.onProgress) cb.onProgress({}, this.stats, ctx, xhr);
-    };
-    xhr.onload = async () => {
-      this.stats.loading.end = performance.now();
-      this.stats.parsing.start = performance.now();
-      if (xhr.status < 200 || xhr.status >= 300) {
-        say("  http " + xhr.status);
-        cb.onError({ code: xhr.status, text: "http " + xhr.status }, ctx, xhr);
-        return;
-      }
-      try {
-        const ts = await unwrapPng(new Uint8Array(xhr.response));
-        this.stats.loaded = ts.length;
-        this.stats.total = ts.length;
-        this.stats.parsing.end = performance.now();
-        say("  frag ok " + ts.length);
-        cb.onSuccess({ url: ctx.url, data: ts }, this.stats, ctx, xhr);
-      } catch (e) {
-        say("  FAIL " + e.message);
-        cb.onError({ code: 0, text: e.message }, ctx, xhr);
-      }
-    };
-    xhr.onerror = () => { say("  network error"); cb.onError({ code: 0, text: "network" }, ctx, xhr); };
-    xhr.send();
-  }
-}
-
-/* ---------- key ---------- */
-function candidates(slug, meta) {
-  const out = [];
-  const push = v => { if (v && !out.includes(v)) out.push(v); };
-  const id = (slug.match(/(\d{5,})$/) || [])[1];
-  const league = meta ? LEAGUE[meta.genre + ":" + meta.sub] : null;
-  if (slug.startsWith("nfl-redzone")) push("nflredzone-usa");
-  if (slug.startsWith("espndeportes")) push("espndeportes-usa");
-  if (slug.startsWith("bein")) push("beinsports-usa");
-  if (id && league) { push(league + "-" + id); push(league + "-" + id + "-daznfr"); }
-  push(slug); push(slug + "-usa");
-  push(slug.replace(/-/g, "")); push(slug.replace(/-/g, "") + "-usa");
-  return out;
-}
-
-async function probeKey(slug, meta) {
-  for (const c of candidates(slug, meta)) {
-    try {
-      const r = await fetch(CDN + "/main/" + encodeURIComponent(c) + ".m3u8", { cache: "no-store" });
-      if (!r.ok) continue;
-      if ((await r.text()).startsWith("#EXTM3U")) return c;
-    } catch {}
-  }
-  return null;
-}
-
-/* ---------- play ---------- */
-let hls = null;
-
-function play(playlistUrl, label) {
-  $("playerBox").style.display = "block";
-  $("status").textContent = "connecting " + label;
-  const v = $("v");
-  if (hls) { hls.destroy(); hls = null; }
-
-  try {
-    hls = new Hls($("raw").checked
-      ? { liveSyncDurationCount: 3 }
-      : { fLoader: PngLoader, liveSyncDurationCount: 3 });
-  } catch (e) {
-    say("Hls ctor threw: " + e.message);
-    $("status").textContent = "ctor failed";
-    return;
-  }
-
-  hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-    say("media attached, loading source");
-    hls.loadSource(playlistUrl);
-  });
-  hls.on(Hls.Events.MANIFEST_PARSED, (_, d) => say("manifest parsed, levels " + d.levels.length));
-  hls.on(Hls.Events.LEVEL_LOADED, (_, d) => say("level loaded, frags " + (d.details ? d.details.fragments.length : "?")));
-  hls.on(Hls.Events.FRAG_LOADED, () => { $("status").textContent = "playing"; });
-  hls.on(Hls.Events.ERROR, (_, d) => {
-    $("status").textContent = "ERR " + d.details;
-    say("ERR " + d.type + " / " + d.details +
-      (d.error ? " / " + d.error.message + " @ " + String(d.error.stack || "").split("\n")[1] : "") +
-      (d.response ? " / http " + d.response.code : ""));
-  });
-
-  hls.attachMedia(v);
-  v.scrollIntoView({ behavior: "smooth" });
-}
-
-async function playSlug(slug, meta) {
-  $("playerBox").style.display = "block";
-  $("status").textContent = "resolving key";
-  logEl.textContent = "";
-  const key = await probeKey(slug, meta);
-  if (!key) { $("status").textContent = "no key for " + slug; return; }
-  say("key " + key);
-  play(CDN + "/main/" + encodeURIComponent(key) + ".m3u8", key);
-}
-
-/* ---------- diagnostics ---------- */
-async function diag() {
-  $("playerBox").style.display = "block";
-  logEl.textContent = "";
-  const t = async (label, u) => {
-    try {
-      const r = await fetch(u, { cache: "no-store" });
-      const b = await r.text();
-      say(label + ": " + r.status + " len " + b.length);
-      return b;
-    } catch (e) { say(label + ": THREW " + e.message); return null; }
-  };
-  await t("api", SITE + "/api/live-upcoming");
-  const pl = await t("playlist", CDN + "/main/nflredzone-usa.m3u8");
-  if (pl) {
-    const seg = pl.split("\n").map(s => s.trim()).find(s => s && !s.startsWith("#"));
-    if (seg) await t("segment", seg);
-  }
-  $("status").textContent = "diag done";
-}
-
-async function unwrapTest() {
-  $("playerBox").style.display = "block";
-  logEl.textContent = "";
-  try {
-    const r = await fetch(CDN + "/main/nflredzone-usa.m3u8", { cache: "no-store" });
-    const txt = await r.text();
-    const seg = txt.split("\n").map(s => s.trim()).find(s => s && !s.startsWith("#"));
-    if (!seg) throw new Error("no segment in playlist");
-    const b = await (await fetch(seg)).arrayBuffer();
-    say("bytes " + b.byteLength);
-    const ts = await unwrapPng(new Uint8Array(b));
-    say("unwrapped " + ts.length + " sync=" + ts[0].toString(16));
-    $("status").textContent = "unwrap ok";
-  } catch (e) {
-    say("FAIL " + e.message);
-    $("status").textContent = "unwrap fail";
-  }
-}
-
-/* ---------- list ---------- */
-async function loadList() {
-  const listEl = $("list");
-  listEl.innerHTML = '<li class="tag">loading…</li>';
-  try {
-    const r = await fetch(SITE + "/api/live-upcoming", { cache: "no-store" });
-    if (!r.ok) throw new Error("http " + r.status);
-    const j = await r.json();
-    const items = j.events || j.items || j.data || [];
-    if (!items.length) throw new Error("empty list");
-    listEl.innerHTML = "";
-    for (const x of items) {
-      const slug = String(x.url || x.slug || "").split("/").filter(Boolean).pop();
-      if (!slug) continue;
-      const li = document.createElement("li");
-      const a = document.createElement("a");
-      a.href = "#";
-      a.textContent = x.name || slug;
-      a.onclick = e => { e.preventDefault(); playSlug(slug, { genre: x.genre, sub: x.sub_genre }); };
-      const t = document.createElement("div");
-      t.className = "tag";
-      t.textContent = (x.streams || []).length + " feed(s)";
-      li.append(a, t);
-      listEl.appendChild(li);
-    }
-  } catch (e) {
-    listEl.innerHTML = '<li class="tag">list failed: ' + e.message + '</li>';
-  }
-}
-
-$("go").onclick = () => {
-  const k = $("key").value.trim();
-  if (k) play(CDN + "/main/" + encodeURIComponent(k) + ".m3u8", k);
-};
-$("test").onclick = diag;
-$("unwrapTest").onclick = unwrapTest;
-$("copy").onclick = () => navigator.clipboard.writeText(logEl.textContent).then(
-  () => $("status").textContent = "log copied",
-  () => $("status").textContent = "copy failed");
-
-loadList();
-</script>
+<main id="list" aria-busy="true"><p class="muted">Loading…</p></main>
 </body>
 </html>
