@@ -12,8 +12,7 @@
   .box{border:1px solid #30363d;border-radius:8px;padding:12px;margin:8px 0}
   pre{font:11px ui-monospace,monospace;color:#8b949e;white-space:pre-wrap;margin:0;max-height:200px;overflow:auto}
   button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px;cursor:pointer}
-  input[type=text]{width:50%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px}
-  select{background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px;padding:4px}
+  input[type=text]{width:60%;padding:6px;background:#161b22;color:#eee;border:1px solid #30363d;border-radius:6px}
   video{width:100%;background:#000;border-radius:8px}
   label.tag{display:inline-flex;gap:6px;align-items:center}
 </style>
@@ -28,13 +27,6 @@
   <button id="unwrapTest">Test unwrap</button>
   <div style="margin-top:8px">
     <label class="tag"><input type="checkbox" id="raw"> default loader</label>
-    <label class="tag">relay:
-      <select id="relay">
-        <option value="">off</option>
-        <option value="https://api.allorigins.win/raw?url=">allorigins</option>
-        <option value="https://api.codetabs.com/v1/proxy?quest=">codetabs</option>
-      </select>
-    </label>
   </div>
 </div>
 
@@ -50,17 +42,11 @@
 <script>
 const SITE = "https://tim-streams.com";
 const CDN = "https://tims-001.servehttp.com";
-
 const LEAGUE = {"1:2":"laliga","1:4":"ligue1","1:5":"seriea","1:6":"mls","1:20":"argentina","1:22":"ligamx","2:2":"flo","7:1":"nba","8:1":"nfl","8:2":"ncaaf","11:1":"nhl"};
 
 const $ = id => document.getElementById(id);
 const logEl = $("log");
 const say = t => { logEl.textContent += t + "\n"; logEl.scrollTop = 1e9; };
-
-const prox = () => $("relay").value !== "";
-const url = u => (u.startsWith("blob:") || !prox()) ? u : $("relay").value + encodeURIComponent(u);
-
-$("relay").onchange = () => loadList();
 
 say("hls=" + (window.Hls ? Hls.version : "MISSING"));
 say("base loader=" + (window.Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader ? "ok" : "MISSING"));
@@ -159,7 +145,7 @@ class PngLoader extends BaseLoader {
     say("> " + ctx.type + " " + String(ctx.url).slice(-40));
     const xhr = new XMLHttpRequest();
     this.xhr = xhr;
-    xhr.open("GET", url(ctx.url));
+    xhr.open("GET", ctx.url);
     xhr.responseType = isText ? "text" : "arraybuffer";
     xhr.onload = async () => {
       if (xhr.status < 200 || xhr.status >= 300) {
@@ -170,7 +156,7 @@ class PngLoader extends BaseLoader {
       if (isText) {
         const t = xhr.responseText;
         this.stats.loaded = t.length;
-        say("  text " + t.length + " :: " + t.slice(0, 70).replace(/\s+/g, " "));
+        say("  text " + t.length + " :: " + t.slice(0, 60).replace(/\s+/g, " "));
         cb.onSuccess({ url: ctx.url, data: t }, this.stats, ctx);
         return;
       }
@@ -207,7 +193,7 @@ function candidates(slug, meta) {
 async function probeKey(slug, meta) {
   for (const c of candidates(slug, meta)) {
     try {
-      const r = await fetch(url(CDN + "/main/" + encodeURIComponent(c) + ".m3u8"), { cache: "no-store" });
+      const r = await fetch(CDN + "/main/" + encodeURIComponent(c) + ".m3u8", { cache: "no-store" });
       if (!r.ok) continue;
       if ((await r.text()).startsWith("#EXTM3U")) return c;
     } catch {}
@@ -236,7 +222,12 @@ function play(playlistUrl, label) {
     return;
   }
 
-  hls.on(Hls.Events.MANIFEST_LOADED, () => say("manifest loaded"));
+  hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+    say("media attached, loading source");
+    const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\n" + playlistUrl + "\n";
+    blobUrl = URL.createObjectURL(new Blob([master], { type: "application/vnd.apple.mpegurl" }));
+    hls.loadSource(blobUrl);
+  });
   hls.on(Hls.Events.MANIFEST_PARSED, (_, d) => say("manifest parsed, levels " + d.levels.length));
   hls.on(Hls.Events.LEVEL_LOADED, (_, d) => say("level loaded, frags " + (d.details ? d.details.fragments.length : "?")));
   hls.on(Hls.Events.FRAG_LOADED, () => { $("status").textContent = "playing"; });
@@ -245,9 +236,6 @@ function play(playlistUrl, label) {
     say("ERR " + d.type + " / " + d.details + (d.response ? " / http " + d.response.code : ""));
   });
 
-  const master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\n" + playlistUrl + "\n";
-  blobUrl = URL.createObjectURL(new Blob([master], { type: "application/vnd.apple.mpegurl" }));
-  hls.loadSource(blobUrl);
   hls.attachMedia(v);
   v.scrollIntoView({ behavior: "smooth" });
 }
@@ -259,17 +247,16 @@ async function playSlug(slug, meta) {
   const key = await probeKey(slug, meta);
   if (!key) { $("status").textContent = "no key for " + slug; return; }
   say("key " + key);
-  play(url(CDN + "/main/" + encodeURIComponent(key) + ".m3u8"), key);
+  play(CDN + "/main/" + encodeURIComponent(key) + ".m3u8", key);
 }
 
 /* ---------- diagnostics ---------- */
 async function diag() {
   $("playerBox").style.display = "block";
   logEl.textContent = "";
-  say("relay: " + ($("relay").value || "off"));
   const t = async (label, u) => {
     try {
-      const r = await fetch(url(u), { cache: "no-store" });
+      const r = await fetch(u, { cache: "no-store" });
       const b = await r.text();
       say(label + ": " + r.status + " len " + b.length);
       return b;
@@ -288,7 +275,7 @@ async function unwrapTest() {
   $("playerBox").style.display = "block";
   logEl.textContent = "";
   try {
-    const r = await fetch(url(CDN + "/main/nflredzone-usa.m3u8"), { cache: "no-store" });
+    const r = await fetch(CDN + "/main/nflredzone-usa.m3u8", { cache: "no-store" });
     const txt = await r.text();
     const seg = txt.split("\n").map(s => s.trim()).find(s => s && !s.startsWith("#"));
     if (!seg) throw new Error("no segment in playlist");
@@ -308,7 +295,7 @@ async function loadList() {
   const listEl = $("list");
   listEl.innerHTML = '<li class="tag">loading…</li>';
   try {
-    const r = await fetch(url(SITE + "/api/live-upcoming"), { cache: "no-store" });
+    const r = await fetch(SITE + "/api/live-upcoming", { cache: "no-store" });
     if (!r.ok) throw new Error("http " + r.status);
     const j = await r.json();
     const items = j.events || j.items || j.data || [];
@@ -335,7 +322,7 @@ async function loadList() {
 
 $("go").onclick = () => {
   const k = $("key").value.trim();
-  if (k) play(url(CDN + "/main/" + encodeURIComponent(k) + ".m3u8"), k);
+  if (k) play(CDN + "/main/" + encodeURIComponent(k) + ".m3u8", k);
 };
 $("test").onclick = diag;
 $("unwrapTest").onclick = unwrapTest;
