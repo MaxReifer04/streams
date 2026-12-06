@@ -145,19 +145,19 @@ export function createPlayer(video, hooks = {}) {
       return;
     }
 
-    hls = new Hls({
-      fLoader: WorkerLoader,
-      lowLatencyMode: true,
-      liveSyncDurationCount: 2,
-      maxLiveSyncPlaybackRate: 1.0,
-      liveMaxLatencyDurationCount: 4,
-      maxBufferLength: 20,
-      backBufferLength: 30,
-      maxBufferSize: 60 * 1000 * 1000,
-      startFragPrefetch: true,
-      maxStarvationDelay: 4,
-      nudgeMaxRetry: 6,
-    });
+  hls = new Hls({
+  fLoader: WorkerLoader,
+  lowLatencyMode: true,
+  liveSyncDuration: 10,
+  maxLiveSyncPlaybackRate: 1.0,
+  maxBufferLength: 20,
+  backBufferLength: 30,
+  maxBufferSize: 60 * 1000 * 1000,
+  startFragPrefetch: true,
+  maxStarvationDelay: 4,
+  nudgeMaxRetry: 6,
+  liveMaxLatencyDuration: 14,
+});
 
     const kick = () => { if (video.paused) video.play().catch(() => {}); };
 
